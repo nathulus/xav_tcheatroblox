@@ -7,6 +7,12 @@ local RunService = game:GetService("RunService")
 
 local localPlayer = Players.LocalPlayer
 
+-- Connexions gardées pour pouvoir tout couper à la suppression
+local connexions = {}
+local function suivre(signal, fonction)
+	table.insert(connexions, signal:Connect(fonction))
+end
+
 local NOM = "EnemyHighlight"
 local TAG_PNJ = "Enemy" -- tag à mettre sur vos PNJ ennemis
 
@@ -73,7 +79,7 @@ local entete = creer("TextButton", {
 	BackgroundTransparency = 1, Text = "",
 }, fenetre)
 texte(entete, "anarchie.lua", 36, 0, 130, 30, TEXTE)
-local aideMenu = texte(entete, "[Maj droite] masquer", 168, 0, 182, 30, DISCRET)
+local aideMenu = texte(entete, "[Maj droite] masquer", 168, 0, 158, 30, DISCRET)
 aideMenu.TextXAlignment = Enum.TextXAlignment.Right
 
 -- Onglets à gauche, contenu à droite
@@ -234,7 +240,7 @@ cadre(filigrane, 0, 0, 2, 26, ACCENT)
 local infos = texte(filigrane, "anarchie.lua", 10, 0, 180, 26, TEXTE)
 
 local images, depuis = 0, os.clock()
-RunService.RenderStepped:Connect(function()
+suivre(RunService.RenderStepped, function()
 	images += 1
 	local duree = os.clock() - depuis
 	if duree >= 0.5 then
@@ -313,7 +319,7 @@ local function trouverCible(camera)
 	end
 
 	local centre = camera.ViewportSize / 2
-	local meilleure, meilleurEcart = nil, RAYON
+	local meilleure, meilleurScore = nil, math.huge
 
 	for _, model in modeles do
 		local tete = model:FindFirstChild("Head")
@@ -322,13 +328,16 @@ local function trouverCible(camera)
 			local point, visible = camera:WorldToViewportPoint(tete.Position)
 			local ecart = (Vector2.new(point.X, point.Y) - centre).Magnitude
 			local direction = tete.Position - camera.CFrame.Position
-			if visible and ecart < meilleurEcart and direction.Magnitude <= PORTEE then
+			if visible and ecart < RAYON and direction.Magnitude <= PORTEE then
 				local params = RaycastParams.new()
 				params.FilterType = Enum.RaycastFilterType.Exclude
 				params.FilterDescendantsInstances = { localPlayer.Character }
-				local touche = VERIFIER_MURS and workspace:Raycast(camera.CFrame.Position, direction, params)
-				if not touche or touche.Instance:IsDescendantOf(model) then
-					meilleure, meilleurEcart = tete, ecart
+				local touche = workspace:Raycast(camera.CFrame.Position, direction, params)
+				local cachee = touche ~= nil and not touche.Instance:IsDescendantOf(model)
+				-- Les cibles visibles passent avant celles derrière un mur
+				local score = ecart + (cachee and 100000 or 0)
+				if score < meilleurScore and not (VERIFIER_MURS and cachee) then
+					meilleure, meilleurScore = tete, score
 				end
 			end
 		end
@@ -336,14 +345,21 @@ local function trouverCible(camera)
 	return meilleure
 end
 
+local cibleVerrouillee = nil -- gardée tant que le clic droit est maintenu
+
 RunService:BindToRenderStep("ViseeAuto", Enum.RenderPriority.Camera.Value + 1, function()
-	if not viseeActive or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+	if fenetre.Visible or not viseeActive or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+		cibleVerrouillee = nil
 		return
 	end
 	local camera = workspace.CurrentCamera
-	local cible = trouverCible(camera)
-	if cible then
-		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, cible.Position)
+	local model = cibleVerrouillee and cibleVerrouillee.Parent
+	local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		cibleVerrouillee = trouverCible(camera)
+	end
+	if cibleVerrouillee then
+		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, cibleVerrouillee.Position)
 	end
 end)
 
@@ -391,7 +407,7 @@ local function ennemiAuCentre()
 	return CollectionService:HasTag(model, TAG_PNJ)
 end
 
-RunService.Heartbeat:Connect(function()
+suivre(RunService.Heartbeat, function()
 	-- Pas de tir pendant que le menu est ouvert
 	if fenetre.Visible or not triggerActif or os.clock() - dernierTir < DELAI_TIR then
 		return
@@ -410,7 +426,7 @@ end)
 -- No clip : Stepped passe avant la physique, qui sinon réactive les collisions
 local partiesModifiees = {}
 
-RunService.Stepped:Connect(function()
+suivre(RunService.Stepped, function()
 	local personnage = localPlayer.Character
 	if not noclipActif or not personnage then
 		return
@@ -497,7 +513,7 @@ entete.InputBegan:Connect(function(input)
 	end
 end)
 
-UserInputService.InputChanged:Connect(function(input)
+suivre(UserInputService.InputChanged, function(input)
 	if input.UserInputType ~= Enum.UserInputType.MouseMovement
 		and input.UserInputType ~= Enum.UserInputType.Touch then
 		return
@@ -510,7 +526,7 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 end)
 
-UserInputService.InputEnded:Connect(function(input)
+suivre(UserInputService.InputEnded, function(input)
 	if estClic(input) then
 		glisseFov, departSouris = false, nil
 	end
@@ -531,7 +547,7 @@ local function arreterVol()
 	end
 end
 
-RunService.Heartbeat:Connect(function()
+suivre(RunService.Heartbeat, function()
 	if not volActif then
 		return
 	end
@@ -620,7 +636,37 @@ end
 texte(pageTouches, "Retour arrière : annuler", 12, 160, 228, 20, DISCRET)
 rafraichirTouches()
 
-UserInputService.InputBegan:Connect(function(input, dejaTraite)
+-- Supprime complètement le menu et annule ses effets
+local function supprimerMenu()
+	for _, connexion in connexions do
+		connexion:Disconnect()
+	end
+	table.clear(connexions)
+	RunService:UnbindFromRenderStep("ViseeAuto")
+	RunService:UnbindFromRenderStep("SourisMenu")
+
+	actif, viseeActive, triggerActif = false, false, false
+	toutActualiser() -- retire les surbrillances
+	volActif = false
+	arreterVol()
+	noclipActif = false
+	for partie in partiesModifiees do
+		partie.CanCollide = true
+	end
+
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
+	gui:Destroy()
+	print("Menu supprimé")
+end
+
+local boutonSupprimer = creer("TextButton", {
+	Position = UDim2.fromOffset(332, 4), Size = UDim2.fromOffset(22, 22),
+	BackgroundTransparency = 1, Text = "X", TextColor3 = TEXTE,
+}, entete)
+boutonSupprimer.Activated:Connect(supprimerMenu)
+
+suivre(UserInputService.InputBegan, function(input, dejaTraite)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard or UserInputService:GetFocusedTextBox() then
 		return
 	end
@@ -639,6 +685,10 @@ UserInputService.InputBegan:Connect(function(input, dejaTraite)
 		return
 	end
 	if dejaTraite then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.Delete then -- touche Suppr
+		supprimerMenu()
 		return
 	end
 	for _, action in actions do
@@ -696,7 +746,7 @@ do
 			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 80, 170)),
 		}),
 	}, contourFenetre)
-	RunService.RenderStepped:Connect(function(dt)
+	suivre(RunService.RenderStepped, function(dt)
 		arcEnCiel.Rotation = (arcEnCiel.Rotation + dt * 60) % 360
 	end)
 end
@@ -743,7 +793,7 @@ dessinerFov()
 print("Menu de surbrillance chargé")
 
 -- La boucle gère les réapparitions, les changements d'équipe et les nouveaux venus
-while true do
+while gui.Parent do
 	toutActualiser()
 	task.wait(0.5)
 end
